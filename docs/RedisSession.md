@@ -1,8 +1,10 @@
 ## Redis Session 配置
 
-本驱动位于 think-core 包内：`packages/qq958691165/think-core/src/Library/Think/Session/Driver/Redis.class.php`
-（类 `Think\Session\Driver\Redis`，依赖 ext-redis）。以下配置键与缺省均以该文件
-`resolveConfig()`/`resolveTtl()` 实物为准。
+本驱动是 think-core 依赖包内的驱动：qs_cmf 安装后路径为
+`vendor/tiderjian/think-core/src/Library/Think/Session/Driver/Redis.class.php`
+（composer 依赖 `tiderjian/think-core`；上游 quansitech/think-core 仓库内对应
+`src/Library/Think/Session/Driver/Redis.class.php`，类 `Think\Session\Driver\Redis`，
+依赖 ext-redis）。以下配置键与缺省均以该文件 `resolveConfig()`/`resolveTtl()` 实物为准。
 
 ### 默认行为
 
@@ -25,7 +27,7 @@
     'port'     => 6379,
     'password' => '',        // 无口令时留空（等价不认证）
     'db'       => 2,
-    'prefix'   => 'sdcl_',
+    'prefix'   => 'sess:',
     'timeout'  => 2,
     'ttl'      => 1440,
 ),
@@ -51,7 +53,9 @@
 | `ttl`（别名 `expire`） | `SESSION_REDIS_TTL` | `0`（见 TTL 说明） |
 
 密码只应通过环境变量/配置文件注入，文档示例不出现真实口令；目标 Redis 无口令时
-`password` 留空即可（平铺写法下 `SESSION_REDIS_AUTH` 留空同义）。
+`password` 留空即可（平铺写法下 `SESSION_REDIS_AUTH` 留空同义）。配置 ACL 用户名
+（`user` 非空）走 `auth(array(user, password))`，需 phpredis ≥ 5.3.0，低版本
+`open()` 失败（fail-loud）。
 
 ### TTL 优先级与两套键注意
 
@@ -73,15 +77,16 @@ TTL（单位秒）在 `resolveTtl()` 中按以下优先级解析：
 
 ### 键命名、滑动过期与 GC
 
-- **键命名**：`<prefix><sessionID>`（缺省前缀 `sess:`，如示例的 `sdcl_<sessionid>`），
+- **键命名**：`<prefix><sessionID>`（缺省前缀 `sess:`，如示例的 `sess:<sessionid>`），
   写入所配 Redis db。
 - **滑动过期**：每次 `write()` 都以 `SETEX <键> <TTL> <session 数据>` 写入并刷新过期时间，
   活跃会话不断续命；到期键由 Redis 自身按 TTL 淘汰。
 - **GC**：`gc()` 为 no-op 并返回 true（与 Memcache 驱动一致），不扫描不删除，过期回收
   完全依赖 Redis 的 TTL 机制；`destroy()` 即按 `<prefix><sessionID>` 删除键（DEL）。
-- **序列化兼容**：驱动原样保存 PHP session 引擎传入的序列化字符串（默认 `php_serialize`
-  处理器下），与原生 files 驱动逐字节兼容，同一 session id 在两驱动下可互读；切换驱动
-  瞬间，在另一驱动里无对应键的旧 session id 按新会话处理。
+- **序列化兼容**：驱动原样保存 PHP session 引擎传入的序列化字符串（取决于
+  `session.serialize_handler`，PHP 默认 `php`），与原生 files 驱动逐字节兼容，同一
+  session id 在两驱动下可互读；切换驱动瞬间，在另一驱动里无对应键的旧 session id 按
+  新会话处理。
 
 ### 故障语义
 
@@ -100,7 +105,9 @@ TTL（单位秒）在 `resolveTtl()` 中按以下优先级解析：
 | 读/写/销毁/关闭异常 | `[ThinkSessionRedis] read failed: ...`、`write failed: ...`、`destroy failed: ...`、`close failed: ...` |
 
 连不上与认证抛错归入同一行 `connect failed`；select 失败单独一行；`close()` 失败只记日志
-仍返回 true。运维告警应订阅 PHP `error_log` 中的 `ThinkSessionRedis`。另注意本驱动**无锁**：
+仍返回 true。运维告警应订阅 PHP `error_log` 中的 `ThinkSessionRedis`，且须单独告警运行期
+`read failed`（返回空串、静默换成新 session）与 `write failed`（返回 false、数据丢失），
+不能只看 open 失败。另注意本驱动**无锁**：
 不仿照 files 驱动的 flock 加锁，同一 session id 并发请求各自读同一快照，后 `write()` 者以
 整份数据覆盖前者，并发写场景须由业务层评估。
 
@@ -108,9 +115,10 @@ TTL（单位秒）在 `resolveTtl()` 中按以下优先级解析：
 
 | 检查项 | 要点 |
 | --- | --- |
+| 启用顺序 | 驱动本体在 think-core #362，须先合并并发布到 13.x 线、qs_cmf 依赖升级到含该驱动的版本后，再按本文配置启用；本文档的合并不应早于驱动发版 |
 | Redis 可用性/HA | Redis 单点故障即全站会话失败；有与重要性匹配的高可用（主从/哨兵/集群）或明确接受风险，并预演不可用时 session_start 失败的现象 |
-| 告警 | PHP error_log 中 `ThinkSessionRedis` 关键字已接入告警，能区分连不上/select 失败/ext 缺失 |
-| db 与前缀规划 | 会话用隔离 db（如缓存、队列之外另选会话 db）与明确前缀（如 `sdcl_`/`sess:`），避免与缓存、队列、测试键混杂误删 |
-| 环境依赖 | 各节点已加载 ext-redis 且能解析/连通配置的 Redis host（容器内用服务名），`timeout` 按实测设置 |
+| 告警 | PHP error_log 中 `ThinkSessionRedis` 关键字已接入告警，能区分连不上/select 失败/ext 缺失；运行期 `read failed`/`write failed` 单独告警 |
+| db 与前缀规划 | 会话用隔离 db（如缓存、队列之外另选会话 db）与明确前缀（默认 `sess:`，或按项目约定自选），避免与缓存、队列、测试键混杂误删 |
+| 环境依赖 | 各节点已加载 ext-redis（配置 ACL 用户名时需 phpredis ≥ 5.3.0）且能解析/连通配置的 Redis host（容器内用服务名），`timeout` 按实测设置 |
 | 容量 | 在线会话数决定键数量、单键为整份 session，TTL 越长存量越高，按创建速率×TTL 估容量并留余量 |
 | 回退路径 | 删除/注释 config.php 中 `SESSION_OPTIONS`/`SESSION_TYPE` 与 `SESSION_REDIS` 即回原生 files；须知回退后 Redis 存量会话不可见，用户重新登录 |
