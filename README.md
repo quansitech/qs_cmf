@@ -533,6 +533,7 @@ env增加了TRACE_ERROR配置，如果希望在debug关闭的模式下能收集�
 ## 文档
 
 由于工作量大，文档会逐步补全。
+- [Redis Session 配置](./docs/RedisSession.md)
 
 ## lincense
 
