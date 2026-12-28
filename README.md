@@ -535,7 +535,6 @@ env增加了TRACE_ERROR配置，如果希望在debug关闭的模式下能收集�
 由于工作量大，文档会逐步补全。
 - [Redis Session 配置](./docs/RedisSession.md)
 
-
 ## lincense
 
 [MIT License](https://github.com/tiderjian/lara-for-tp/blob/master/LICENSE.MIT) AND [996ICU License](https://github.com/tiderjian/lara-for-tp/blob/master/LICENSE.996ICU)

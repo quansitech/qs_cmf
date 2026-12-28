@@ -107,7 +107,8 @@ TTL（单位秒）在 `resolveTtl()` 中按以下优先级解析：
 连不上与认证抛错归入同一行 `connect failed`；select 失败单独一行；`close()` 失败只记日志
 仍返回 true。运维告警应订阅 PHP `error_log` 中的 `ThinkSessionRedis`，且须单独告警运行期
 `read failed`（返回空串、静默换成新 session）与 `write failed`（返回 false、数据丢失），
-不能只看 open 失败。另注意本驱动**无锁**：
+不能只看 open 失败。Redis Cluster 不支持 SELECT（仅 db0），且本驱动 `ensureHandle()`
+无条件 `select(db)`，不可直接用于集群部署；代理形态须先实测 `select` 可用。另注意本驱动**无锁**：
 不仿照 files 驱动的 flock 加锁，同一 session id 并发请求各自读同一快照，后 `write()` 者以
 整份数据覆盖前者，并发写场景须由业务层评估。
 
@@ -115,8 +116,8 @@ TTL（单位秒）在 `resolveTtl()` 中按以下优先级解析：
 
 | 检查项 | 要点 |
 | --- | --- |
-| 启用顺序 | 驱动本体在 think-core #362，须先合并并发布到 13.x 线、qs_cmf 依赖升级到含该驱动的版本后，再按本文配置启用；本文档的合并不应早于驱动发版 |
-| Redis 可用性/HA | Redis 单点故障即全站会话失败；有与重要性匹配的高可用（主从/哨兵/集群）或明确接受风险，并预演不可用时 session_start 失败的现象 |
+| 启用顺序 | 驱动本体在 think-core（安装路径 `vendor/tiderjian/think-core/src/Library/Think/Session/Driver/Redis.class.php`，仓库内路径 `src/Library/Think/Session/Driver/Redis.class.php`），将随 think-core 新版本发布（PR: https://github.com/quansitech/think-core/pull/362）；须先完成该版本发布、qs_cmf 依赖升级到含该驱动的版本后，再按本文配置启用，本文档的合并不应早于驱动发版 |
+| Redis 可用性/HA | Redis 单点故障即全站会话失败；高可用形态限主从/哨兵（需稳定主节点地址或前置代理；驱动只 `connect(host, port, timeout)`，无哨兵发现能力），或明确接受风险，并预演不可用时 session_start 失败的现象 |
 | 告警 | PHP error_log 中 `ThinkSessionRedis` 关键字已接入告警，能区分连不上/select 失败/ext 缺失；运行期 `read failed`/`write failed` 单独告警 |
 | db 与前缀规划 | 会话用隔离 db（如缓存、队列之外另选会话 db）与明确前缀（默认 `sess:`，或按项目约定自选），避免与缓存、队列、测试键混杂误删 |
 | 环境依赖 | 各节点已加载 ext-redis（配置 ACL 用户名时需 phpredis ≥ 5.3.0）且能解析/连通配置的 Redis host（容器内用服务名），`timeout` 按实测设置 |
