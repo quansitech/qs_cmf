@@ -45,7 +45,7 @@
 | --- | --- | --- |
 | `host` | `SESSION_REDIS_HOST` | `127.0.0.1`（容器网络内常用服务名 `redis`） |
 | `port` | `SESSION_REDIS_PORT` | `6379` |
-| `password`（别名 `auth`） | `SESSION_REDIS_PASSWORD`（或 `SESSION_REDIS_AUTH`） | `''`（不认证；仅密码或 ACL 用户+密码有值时才发起认证） |
+| `password`（别名 `auth`） | `SESSION_REDIS_PASSWORD`（或 `SESSION_REDIS_AUTH`） | `''`（不认证；密码或 `user` 任一非空即发起认证，`user` 非空走 `auth(array(user, 密码))`，条件见 `Redis.class.php:188`） |
 | `user`（别名 `username`） | `SESSION_REDIS_USER` | `''` |
 | `db`（别名 `database`/`database_index`） | `SESSION_REDIS_DB` | `0` |
 | `prefix` | `SESSION_REDIS_PREFIX` | `sess:` |
@@ -80,7 +80,7 @@ TTL（单位秒）在 `resolveTtl()` 中按以下优先级解析：
 - **键命名**：`<prefix><sessionID>`（缺省前缀 `sess:`，如示例的 `sess:<sessionid>`），
   写入所配 Redis db。
 - **滑动过期**：每次 `write()` 都以 `SETEX <键> <TTL> <session 数据>` 写入并刷新过期时间，
-  活跃会话不断续命；到期键由 Redis 自身按 TTL 淘汰。
+  活跃会话不断续命；到期键由 Redis 自身按 TTL 淘汰。例外：运行期读失败置位后，同请求结束时的 `write()` 会跳过 `SETEX`，既不刷新 TTL 也不滑动过期——既有键的剩余 TTL 原样保留（见故障语义）。
 - **GC**：`gc()` 为 no-op 并返回 true（与 Memcache 驱动一致），不扫描不删除，过期回收
   完全依赖 Redis 的 TTL 机制；`destroy()` 即按 `<prefix><sessionID>` 删除键（DEL）。
 - **序列化兼容**：驱动原样保存 PHP session 引擎传入的序列化字符串（取决于
@@ -103,12 +103,20 @@ TTL（单位秒）在 `resolveTtl()` 中按以下优先级解析：
 | 连接/认证过程抛异常 | `[ThinkSessionRedis] connect failed: redis:6379 - <异常信息>` |
 | select db 失败 | `[ThinkSessionRedis] select db failed: redis:6379 db=2` |
 | 读/写/销毁/关闭异常 | `[ThinkSessionRedis] read failed: ...`、`write failed: ...`、`destroy failed: ...`、`close failed: ...` |
+| 运行期读失败后跳过回写 | `[ThinkSessionRedis] write skipped after read failure, existing session data preserved`（同请求 `write()` 跳过 SETEX、返回 true：既有会话保留，本请求改动不保存） |
 
 连不上与认证抛错归入同一行 `connect failed`；select 失败单独一行；`close()` 失败只记日志
 仍返回 true。运维告警应订阅 PHP `error_log` 中的 `ThinkSessionRedis`，且须单独告警运行期
-`read failed`（返回空串、静默换成新 session）与 `write failed`（返回 false、数据丢失），
-不能只看 open 失败。Redis Cluster 不支持 SELECT（仅 db0），且本驱动 `ensureHandle()`
-无条件 `select(db)`，不可直接用于集群部署；代理形态须先实测 `select` 可用。另注意本驱动**无锁**：
+`read failed` 与 `write skipped after read failure, existing session data preserved`，
+不能只看 open 失败。运行期读失败的现行语义（以 `Redis.class.php` 合并后实物为准）：
+`read()` 在 `ensureHandle()` 失败（第 92 行）或 `get()` 抛异常（第 98 行）时置 `$readFailed=true`
+并返回空串（`get()` 异常时另记 `[ThinkSessionRedis] read failed` 日志）；同一请求结束时
+`write()` 见该标志为真即跳过 SETEX，记 `[ThinkSessionRedis] write skipped after read failure, existing session data preserved`
+并返回 true——既有会话数据原样保留、不被空负载覆盖，本请求内的 session 改动则不落盘。
+标志在 `open()`（第 64 行）、`read()` 成功后（第 102 行）、`destroy()` 成功后（第 139 行）
+清零；`destroy()` 的 DEL 不受该标志阻断。真正的 `write failed`（`setex()` 抛异常，
+第 122-125 行）仍记 `[ThinkSessionRedis] write failed` 日志并返回 false，该次写入丢失。Redis Cluster 不支持 SELECT（仅 db0），且本驱动 `ensureHandle()`
+无条件 `select(db)`（`Redis.class.php:194`），不可直接用于集群部署；代理形态须先实测 `select` 可用。另注意本驱动**无锁**：
 不仿照 files 驱动的 flock 加锁，同一 session id 并发请求各自读同一快照，后 `write()` 者以
 整份数据覆盖前者，并发写场景须由业务层评估。
 
@@ -116,9 +124,9 @@ TTL（单位秒）在 `resolveTtl()` 中按以下优先级解析：
 
 | 检查项 | 要点 |
 | --- | --- |
-| 启用顺序 | 驱动本体在 think-core（安装路径 `vendor/tiderjian/think-core/src/Library/Think/Session/Driver/Redis.class.php`，仓库内路径 `src/Library/Think/Session/Driver/Redis.class.php`），将随 think-core 新版本发布（PR: https://github.com/quansitech/think-core/pull/362）；须先完成该版本发布、qs_cmf 依赖升级到含该驱动的版本后，再按本文配置启用，本文档的合并不应早于驱动发版 |
+| 启用顺序 | 驱动本体在 think-core（安装路径 `vendor/tiderjian/think-core/src/Library/Think/Session/Driver/Redis.class.php`，仓库内路径 `src/Library/Think/Session/Driver/Redis.class.php`），已合并入 think-core master（PR: https://github.com/quansitech/think-core/pull/362），将随新版本发布后经 qs_cmf 依赖升级启用；须先完成驱动发版与依赖升级，再按本文配置启用，本文档的合并不应早于驱动发版 |
 | Redis 可用性/HA | Redis 单点故障即全站会话失败；高可用形态限主从/哨兵（需稳定主节点地址或前置代理；驱动只 `connect(host, port, timeout)`，无哨兵发现能力），或明确接受风险，并预演不可用时 session_start 失败的现象 |
-| 告警 | PHP error_log 中 `ThinkSessionRedis` 关键字已接入告警，能区分连不上/select 失败/ext 缺失；运行期 `read failed`/`write failed` 单独告警 |
+| 告警 | PHP error_log 中 `ThinkSessionRedis` 关键字已接入告警，能区分连不上/select 失败/ext 缺失；运行期 `read failed`/`write failed`/`write skipped after read failure` 分别单独告警 |
 | db 与前缀规划 | 会话用隔离 db（如缓存、队列之外另选会话 db）与明确前缀（默认 `sess:`，或按项目约定自选），避免与缓存、队列、测试键混杂误删 |
 | 环境依赖 | 各节点已加载 ext-redis（配置 ACL 用户名时需 phpredis ≥ 5.3.0）且能解析/连通配置的 Redis host（容器内用服务名），`timeout` 按实测设置 |
 | 容量 | 在线会话数决定键数量、单键为整份 session，TTL 越长存量越高，按创建速率×TTL 估容量并留余量 |
